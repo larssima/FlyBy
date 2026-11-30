@@ -312,6 +312,9 @@
     .val-climb   { color:#00ff41; }
     .val-descent { color:#ff6b35; }
     .val-warn    { color:#ffdd00; }
+    .val-ambulance { color:#ff3232; }
+    .route-unverified .airport-block { opacity:0.45; }
+    .val-police    { color:#00c8ff; }
     .val-loading { opacity:.4; font-style:italic; }
 
     .airport-prefix { font-size:0.75rem; letter-spacing:0.167rem; opacity:.45; margin-top:0.5rem; margin-bottom:0.167rem; }
@@ -334,7 +337,7 @@
 
   <div id="radar-col">
     <div id="header">
-      <h1>FlyBy <sup style="font-size:0.45em;opacity:0.55;font-weight:400;letter-spacing:0">v1.9</sup></h1>
+      <h1>FlyBy <sup style="font-size:0.45em;opacity:0.55;font-weight:400;letter-spacing:0">v1.10</sup></h1>
       <div id="location-row">
         <span id="location-display">INITIALIZING…</span>
         <span id="set-location" title="Set custom location">SET</span>
@@ -509,6 +512,43 @@ function seenColor(seen) {
   return `${Math.round(255*t)},${Math.round(255-115*t)},${Math.round(65*(1-t))}`;
 }
 
+// ─── Special operators (ambulance, police) ──────────────────────────────────
+// Many emergency flights are missing from adsbdb, but their callsign starts with
+// the operator's 3-letter ICAO designator followed by digits (DFL5800 → DFL).
+// Add more designators here as you spot them.
+const CALLSIGN_OPERATORS = {
+  DFL: { name: 'Avincis Aviation Sweden (MEDIFLIGHT)', role: 'AMBULANCE' },
+};
+
+const ROLE_STYLE = {
+  AMBULANCE: { label: 'AIR AMBULANCE', rgb: '255,50,50' },
+  POLICE:    { label: 'POLICE',        rgb: '0,200,255' },
+};
+
+function callsignOperator(cs) {
+  const m = /^([A-Z]{3})\d/.exec((cs || '').trim().toUpperCase());
+  return m ? CALLSIGN_OPERATORS[m[1]] || null : null;
+}
+
+// Best operator name from: adsbdb lookup → position feed → callsign table.
+function operatorName(ac) {
+  return detailCache.get(ac.icao24)?.data?.aircraft?.registered_owner
+      || ac.ownOp
+      || callsignOperator(ac.callsign)?.name
+      || '';
+}
+
+// 'AMBULANCE' | 'POLICE' | null
+function specialRole(ac) {
+  const known = callsignOperator(ac.callsign);
+  if (known) return known.role;
+  const op = [detailCache.get(ac.icao24)?.data?.aircraft?.registered_owner, ac.ownOp]
+    .filter(Boolean).join(' ');
+  if (/ambulan|luftambulans|mediflight/i.test(op)) return 'AMBULANCE';
+  if (/police|polis/i.test(op))                    return 'POLICE';
+  return null;
+}
+
 // ─── Fetch helpers ────────────────────────────────────────────────────────────
 async function tryFetch(url, timeout) {
   const ctrl  = new AbortController();
@@ -544,6 +584,11 @@ function parseAdsbLol(data) {
       seen:        a.seen      != null ? Math.round(a.seen) : null,
       rssi:        a.rssi      != null ? a.rssi.toFixed(1)  : null,
       messages:    a.messages  || null,
+      typeCode:    a.t         || null,   // ICAO type, e.g. EC45
+      typeDesc:    a.desc      || null,   // e.g. AIRBUS HELICOPTERS H-145
+      registration:a.r         || null,
+      ownOp:       a.ownOp     || null,
+      category:    a.category  || null,   // A7 = rotorcraft
       source:     'adsb.lol',
     }));
 }
@@ -968,6 +1013,36 @@ function airportBlock(prefix, ap) {
   </div>`;
 }
 
+// adsbdb maps a callsign to one fixed route, which goes stale when airlines
+// reuse callsigns. Check the route against where the aircraft actually is.
+// Returns true (fits), false (doesn't fit) or null (can't tell).
+function routePlausible(ac, route) {
+  const pts = [route?.origin, route?.midpoint, route?.destination]
+    .filter(ap => ap && isFinite(ap.latitude) && isFinite(ap.longitude));
+  if (pts.length < 2 || !isFinite(ac.lat) || !isFinite(ac.lon)) return null;
+
+  // Does the aircraft fit on any leg of the route?
+  for (let i = 0; i < pts.length - 1; i++) {
+    const A = pts[i], B = pts[i + 1];
+    const dAB = distKm(A.latitude, A.longitude, B.latitude, B.longitude);
+    const dPA = distKm(ac.lat, ac.lon, A.latitude, A.longitude);
+    const dPB = distKm(ac.lat, ac.lon, B.latitude, B.longitude);
+
+    // Off the direct line by more than a normal airway detour
+    if (dPA + dPB > dAB * 1.3 + 150) continue;
+
+    // Heading away from the destination (ignored close to either airport,
+    // where departures and approaches turn a lot)
+    if (ac.heading != null && dPA > 80 && dPB > 80) {
+      const brg  = bearingDeg(ac.lat, ac.lon, B.latitude, B.longitude);
+      const diff = Math.abs(((ac.heading - brg + 540) % 360) - 180);
+      if (diff > 100) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function renderPanel(ac, details, loading, deltaDist = null) {
   if (!ac) {
     document.getElementById('info-title').textContent = '▶ FLIGHT DATA';
@@ -984,6 +1059,8 @@ function renderPanel(ac, details, loading, deltaDist = null) {
   const origin  = route.origin      || null;
   const dest    = route.destination || null;
 
+  const role    = specialRole(ac);
+
   const vrCls = !ac.vertRate ? '' : ac.vertRate > 50 ? 'val-climb' : ac.vertRate < -50 ? 'val-descent' : '';
   const vrStr = ac.vertRate == null ? null
     : ac.vertRate > 50  ? `▲ +${ac.vertRate} m/min`
@@ -998,9 +1075,11 @@ function renderPanel(ac, details, loading, deltaDist = null) {
     : deltaDist < -0.005 ? `▼ ${deltaDist.toFixed(2)} km`
     : '— no change';
 
+  const routeOk = routePlausible(ac, route);
   const routeSection = origin || dest || airline.name
-    ? `<div class="info-section">
-         <div class="info-section-label">ROUTE</div>
+    ? `<div class="info-section${routeOk === false ? ' route-unverified' : ''}">
+         <div class="info-section-label">ROUTE${routeOk === false ? ' <span class="val-warn">⚠ UNVERIFIED</span>' : ''}</div>
+         ${routeOk === false ? `<div class="info-row"><span class="info-val val-warn">Doesn't match the aircraft's position — callsign may have been reused</span></div>` : ''}
          ${airportBlock('FROM', origin)}
          ${airportBlock('TO',   dest)}
          ${row('AIRLINE',  airline.name     || null)}
@@ -1023,11 +1102,13 @@ function renderPanel(ac, details, loading, deltaDist = null) {
       loading && !details
         ? `<div class="info-row"><span class="info-val val-loading">loading…</span></div>`
         : '',
-      row('TYPE',     db.model            || ac.aircraftType),
-      row('ICAO TYPE',db.type             || null),
+      role ? row('ROLE', ROLE_STYLE[role].label, role === 'AMBULANCE' ? 'val-ambulance' : 'val-police') : '',
+      row('TYPE',     db.model            || ac.typeDesc || ac.aircraftType),
+      row('ICAO TYPE',db.type             || ac.typeCode || null),
+      row('CATEGORY', ac.category === 'A7' ? 'Helicopter' : null),
       row('MFGR',     db.manufacturer     || null),
-      row('REG',      db.registration     || null),
-      row('OPERATOR', db.registered_owner || null),
+      row('REG',      db.registration     || ac.registration || null),
+      row('OPERATOR', operatorName(ac)    || null),
       row('COUNTRY',  db.registered_owner_country_name || ac.originCountry || null),
     ) +
     routeSection +
@@ -1219,10 +1300,9 @@ function drawBlips(ts) {
       }
     }
 
-    const operator = detailCache.get(ac.icao24)?.data?.aircraft?.registered_owner || '';
+    const role = specialRole(ac);
     const col  = isSel ? '255,255,255'
-               : /swedish police/i.test(operator) ? '0,200,255'
-               : /air.?ambulance/i.test(operator)  ? '255,50,50'
+               : role  ? ROLE_STYLE[role].rgb
                : seenColor(ac.seen);
 
     // Position trail — dots at previous sweep positions showing actual movement
@@ -1594,7 +1674,7 @@ function pushAircraftState() {
         lon:         ac.lon,
         altBaro:     ac.altBaro,
         groundSpeed: ac.groundSpeed,
-        operator:    detailCache.get(ac.icao24)?.data?.aircraft?.registered_owner || ''
+        operator:    operatorName(ac)
       }))
     })
   }).catch(() => {});
