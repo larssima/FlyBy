@@ -330,14 +330,57 @@
 
     .blink { animation: blink 1s step-end infinite; }
     @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+
+    /* ─── Intro splash (3D globe fly-by) ─────────────────────────────────── */
+    #flyby, #flyby * { box-sizing: border-box; }
+    #flyby { position:fixed; inset:0; z-index:99999; background:#030810; overflow:hidden;
+             transition:opacity .85s; color:#fff; font:14px system-ui; }
+    /* Override the radar's global canvas rule (z-index:1) so text stays on top */
+    #flyby canvas { display:block; position:absolute; inset:0; width:100%; height:100%; z-index:0; cursor:default; }
+    #flyby .brand, #flyby .skip { z-index:1; }
+    #flyby .brand { position:absolute; top:62%; left:0; right:0; transform:translateY(-50%);
+                    text-align:center; pointer-events:none; text-shadow:0 2px 24px #000; }
+    #flyby .brand h1 { font-size:clamp(24px,4vw,48px); font-weight:500; letter-spacing:.25em; margin:0; }
+    #flyby .brand p  { font-size:10px; letter-spacing:.32em; color:#a8c0d3; margin:10px 0; }
+    #flyby .skip { position:absolute; right:24px; bottom:24px; background:#101b28aa; border:1px solid #ffffff44;
+                   color:white; padding:10px 18px; border-radius:4px; cursor:pointer; }
+    #flyby.done { opacity:0; pointer-events:none; }
   </style>
+  <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"}}</script>
 </head>
 <body>
+<div id="flyby" role="region" aria-label="FlyBy Radar introduction">
+  <div class="brand"><h1>FLYBY RADAR</h1><p>LIVE FLIGHTS AROUND YOU</p></div>
+  <button class="skip">Skip intro</button>
+</div>
+<script>
+// Intro splash controls. Runs before the radar script so any key press during
+// the intro only skips it and doesn't also trigger radar shortcuts.
+(() => {
+  const el = document.getElementById('flyby');
+  const onKey = e => { e.stopImmediatePropagation(); e.preventDefault(); window.flybyFinish(); };
+  window.flybyFinish = () => {
+    if (!el.isConnected || el.classList.contains('done')) return;
+    el.classList.add('done');
+    window.removeEventListener('keydown', onKey, true);
+    setTimeout(() => { el.remove(); window.dispatchEvent(new Event('flyby:finished')); }, 850);
+  };
+  el.querySelector('.skip').onclick = window.flybyFinish;
+  window.addEventListener('keydown', onKey, true); // any key / remote button skips
+  // Older browsers (e.g. older TV firmware) can't load the 3D intro: skip it.
+  const canRun = typeof HTMLScriptElement !== 'undefined'
+              && typeof HTMLScriptElement.supports === 'function'
+              && HTMLScriptElement.supports('importmap')
+              && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!canRun) { el.remove(); window.removeEventListener('keydown', onKey, true); return; }
+  window.flybyWatchdog = setTimeout(window.flybyFinish, 14000);
+})();
+</script>
 <div id="app">
 
   <div id="radar-col">
     <div id="header">
-      <h1>FlyBy <sup style="font-size:0.45em;opacity:0.55;font-weight:400;letter-spacing:0">v1.10</sup></h1>
+      <h1>FlyBy <sup style="font-size:0.45em;opacity:0.55;font-weight:400;letter-spacing:0">v1.11</sup></h1>
       <div id="location-row">
         <span id="location-display">INITIALIZING…</span>
         <span id="set-location" title="Set custom location">SET</span>
@@ -1694,6 +1737,43 @@ async function pollRemote() {
 }
 
 init();
+</script>
+<!-- Intro splash: 3D globe + airliner (three.js). Removes itself when done. -->
+<script type="module">
+import * as T from 'three';import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+// Skipped up front (old browser / reduced motion) -> overlay already removed.
+const overlay=document.getElementById('flyby');if(overlay){try{await start()}catch(e){console.error(e);window.flybyFinish()}}
+async function start(){const scene=new T.Scene();const camera=new T.PerspectiveCamera(39,innerWidth/innerHeight,.1,100);camera.position.set(0,0,9.5);const renderer=new T.WebGLRenderer({antialias:true,alpha:false});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);renderer.setClearColor(0x030810);renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.35;overlay.prepend(renderer.domElement);
+const sun=new T.DirectionalLight(0xfff2df,3.0);sun.position.set(-5,5,7);scene.add(sun,new T.HemisphereLight(0xbad9ff,0x263344,.65));
+const loader=new T.TextureLoader();const base='assets/'; // Earth texture from the three.js examples (MIT), bundled so the intro doesn't depend on threejs.org
+const tex=async(name)=>{const t=await loader.loadAsync(base+name);t.colorSpace=T.SRGBColorSpace;t.anisotropy=renderer.capabilities.getMaxAnisotropy();return t};
+const earth=new T.Group();earth.position.set(0,-.75,-.4);scene.add(earth);const globe=new T.Mesh(new T.SphereGeometry(2.55,96,64),new T.MeshStandardMaterial({color:0xffffff,roughness:.88}));earth.add(globe);const clouds=new T.Mesh(new T.SphereGeometry(2.575,96,64),new T.MeshStandardMaterial({color:0xffffff,transparent:true,opacity:.65,depthWrite:false,roughness:1}));
+const atmosphere=new T.Mesh(new T.SphereGeometry(2.62,96,64),new T.ShaderMaterial({transparent:true,depthWrite:false,side:T.BackSide,blending:T.AdditiveBlending,vertexShader:'varying vec3 n; varying vec3 v; void main(){vec4 p=modelViewMatrix*vec4(position,1.);n=normalize(normalMatrix*normal);v=normalize(-p.xyz);gl_Position=projectionMatrix*p;}',fragmentShader:'varying vec3 n; varying vec3 v; void main(){float a=pow(1.-abs(dot(normalize(n),normalize(v))),3.);gl_FragColor=vec4(.19,.48,1.,a*.75);}' }));earth.add(atmosphere);
+const stars=[];for(let i=0;i<900;i++){let a=Math.random()*Math.PI*2,r=14+Math.random()*18;stars.push(Math.cos(a)*r,Math.sin(a)*r,-18-Math.random()*12)}const sg=new T.BufferGeometry();sg.setAttribute('position',new T.Float32BufferAttribute(stars,3));scene.add(new T.Points(sg,new T.PointsMaterial({color:0xb8c9dd,size:.045,transparent:true,opacity:.6})));
+// Smooth widebody airliner, with continuous lofted surfaces and swept wings.
+const plane=new T.Group();scene.add(plane);
+const white=new T.MeshStandardMaterial({color:0xe9edf2,metalness:.18,roughness:.38}), wingmat=new T.MeshStandardMaterial({color:0xbfc8d0,metalness:.35,roughness:.4}), dark=new T.MeshStandardMaterial({color:0x172b3b,roughness:.35});
+function add(g,m,x=0,y=0,z=0){const o=new T.Mesh(g,m);o.position.set(x,y,z);plane.add(o);return o}
+function loft(sections,mat,vertical=false){const v=[],idx=[],N=40;for(const [x,y,z,ry,rz] of sections){for(let j=0;j<N;j++){const a=j/N*Math.PI*2;v.push(x,y+ry*Math.cos(a),z+rz*Math.sin(a))}}for(let i=0;i<sections.length-1;i++)for(let j=0;j<N;j++){let a=i*N+j,b=i*N+(j+1)%N,c=b+N,d=a+N;idx.push(a,d,b,b,d,c)}const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setIndex(idx);g.computeVertexNormals();return add(g,mat)}
+const profile=[[-1.55,0,.001],[-1.42,.015,.045],[-1.25,.025,.095],[-1.02,.015,.145],[-.75,0,.18],[.65,0,.18],[.88,-.005,.173],[1.06,-.015,.15],[1.21,-.035,.112],[1.34,-.045,.065],[1.40,-.045,.001]];
+loft(profile.map(([x,y,r])=>[x,y,0,r,r*.94]),white);
+// Airfoil sections: rounded leading edge, thin trailing edge, tapered tips.
+function foil(sections,mat,vertical=false){const v=[],idx=[],N=48;for(const [span,lead,chord,rise,thick] of sections){for(let j=0;j<N;j++){const a=j/N*Math.PI*2,u=(1-Math.cos(a))/2;const h=5*thick*chord*(.2969*Math.sqrt(u)-.126*u-.3516*u*u+.2843*u**3-.1036*u**4)*Math.sign(Math.sin(a));v.push(lead-chord*u,vertical?span:rise+h,vertical?h:span)}}for(let i=0;i<sections.length-1;i++)for(let j=0;j<N;j++){let a=i*N+j,b=i*N+(j+1)%N,c=b+N,d=a+N;idx.push(a,b,d,b,c,d)}const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setIndex(idx);g.computeVertexNormals();const m=mat.clone();m.side=T.DoubleSide;return add(g,m)}
+for(const k of [-1,1]){foil([[0,.42,.92,-.065,.13],[k*.25,.27,.76,-.065,.12],[k*.65,-.04,.49,-.015,.10],[k*1.1,-.38,.26,.055,.08],[k*1.38,-.60,.11,.14,.08],[k*1.43,-.66,.025,.19,.08]],wingmat);foil([[0,-.96,.48,.06,.12],[k*.32,-1.14,.28,.09,.10],[k*.58,-1.33,.08,.13,.08]],wingmat);
+const engine=loft([[-.30,-.18,k*.49,.001,.001],[-.25,-.18,k*.49,.08,.08],[-.12,-.18,k*.49,.115,.115],[.13,-.18,k*.49,.125,.125],[.23,-.18,k*.49,.115,.115]],white);const ring=add(new T.TorusGeometry(.098,.014,16,48),wingmat,.23,-.18,k*.49);ring.rotation.y=Math.PI/2;const inlet=add(new T.CircleGeometry(.098,48),dark,.225,-.18,k*.49);inlet.rotation.y=Math.PI/2;
+for(let i=0;i<24;i++){const w=add(new T.SphereGeometry(1,10,8),dark,-.70+i*.062,.065,k*.157);w.scale.set(.016,.022,.008)}
+}foil([[.10,-.84,.66,0,.12],[.36,-1.06,.40,0,.10],[.62,-1.28,.19,0,.08],[.68,-1.34,.09,0,.08]],white,true);
+for(const k of [-1,1]){const w=add(new T.SphereGeometry(1,20,12),dark,1.12,.065,k*.09);w.scale.set(.10,.033,.016);w.rotation.y=-k*.32;}
+plane.scale.setScalar(.23);
+// Optional real aircraft GLB, nose +X. Smooth built-in model remains if absent.
+const AIRCRAFT_URL=null; if(AIRCRAFT_URL)new GLTFLoader().load(AIRCRAFT_URL,g=>{const model=g.scene;const b=new T.Box3().setFromObject(model);const size=b.getSize(new T.Vector3());model.position.sub(b.getCenter(new T.Vector3()));const wrapper=new T.Group();wrapper.add(model);wrapper.scale.setScalar(2.8/Math.max(size.x,size.y,size.z));plane.clear();plane.add(wrapper)},undefined,()=>{});
+// Two soft fading contrails follow the actual curved trajectory.
+function path(t){const a=-.94+1.88*t;return new T.Vector3(3.35*Math.sin(a),.035+.035*Math.cos(a),3.05*Math.cos(a))}
+const trails=[];for(const side of [-1,1]){const g=new T.BufferGeometry();const count=90;g.setAttribute('position',new T.BufferAttribute(new Float32Array(count*3),3));g.setAttribute('color',new T.BufferAttribute(new Float32Array(count*3),3));const line=new T.Line(g,new T.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.65,blending:T.AdditiveBlending,depthWrite:false}));line.frustumCulled=false;scene.add(line);trails.push({g,side,count})}
+function updateTrails(t){for(const {g,side,count} of trails){const p=g.attributes.position,c=g.attributes.color;for(let i=0;i<count;i++){const f=i/(count-1),q=Math.max(0,t-.35*(1-f));const v=path(q),dir=path(q+.001).sub(v).normalize();v.addScaledVector(dir,-.07);v.y-=.04;v.z+=side*.11;p.setXYZ(i,v.x,v.y,v.z);const fade=Math.pow(f,1.5)*Math.min(1,t*20);c.setXYZ(i,.60*fade,.76*fade,.9*fade)}p.needsUpdate=c.needsUpdate=true}}
+try{globe.material.map=await tex('earth_atmos_2048.jpg');globe.material.needsUpdate=true}catch(e){throw Error('Earth texture unavailable')}
+// The day texture already includes clouds; avoid doubling them by default.
+earth.rotation.z=.12;const startLongitude=35;const startRotation=-Math.PI/2-T.MathUtils.degToRad(startLongitude);globe.rotation.y=startRotation;clearTimeout(window.flybyWatchdog);let t0=performance.now(),raf;const duration=6500;function resize(){camera.aspect=innerWidth/innerHeight;camera.position.z=camera.aspect<1?13:9.5;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)}resize();addEventListener('resize',resize);function frame(now){if(!overlay.isConnected){cancelAnimationFrame(raf);removeEventListener('resize',resize);renderer.dispose();return}const t=Math.min((now-t0)/duration,1);globe.rotation.y=startRotation+t*.65;const a=-.94+1.88*t;plane.position.copy(path(t));const tangent=path(t+.001).sub(plane.position).normalize();plane.quaternion.setFromUnitVectors(new T.Vector3(1,0,0),tangent);plane.rotateX(-.22);updateTrails(t);renderer.render(scene,camera);if(t>=1&&!overlay.classList.contains('done'))window.flybyFinish();raf=requestAnimationFrame(frame)}raf=requestAnimationFrame(frame)}
 </script>
 </body>
 </html>

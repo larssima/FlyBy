@@ -20,6 +20,7 @@ A single-file, browser-based ADS-B radar that shows live aircraft on a green swe
 
 | Feature | Details |
 |---|---|
+| **Intro splash** | 3D globe fly-by (three.js) on start. Skip with the button or any key/remote button; skipped automatically on browsers that can't run it or when "reduce motion" is on |
 | **Live radar** | Sweeps every 8 seconds; aircraft data refreshed from ADS-B APIs every 10 s |
 | **Range selector** | 10 km / 50 km / 100 km — switches range and re-fetches immediately |
 | **MAP mode** | Toggle an OpenStreetMap background behind the radar (via Leaflet) |
