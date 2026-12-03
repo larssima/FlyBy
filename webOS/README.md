@@ -15,23 +15,26 @@ push to `master` reaches the TV without reinstalling.
 | ◀ / ▶       | Previous / next aircraft (nearest first) |
 | Pointer     | Click blips and buttons as usual    |
 
-## Screensaver / auto power-off
+## Screensaver
 
-The app tries two things to keep the TV awake while the radar is shown:
+webOS has no API or setting to disable the screensaver (since webOS 6.0),
+and canvas animation doesn't count as activity, but the screensaver doesn't
+start while a `<video>` is actually playing. So `app/index.html` loops
+`app/keepalive.mp4` (2 s, 16×16 black, H.264) in a 2×2 px, almost
+transparent video element. Don't hide it with `display:none`,
+`visibility:hidden` or off-screen placement — webOS may then pause it.
 
-1. A hidden, muted, looping video — TVs normally hold off the screensaver
-   during media playback.
-2. It answers webOS's "may I start the screensaver?" request with *no*
-   (`com.webos.service.tvpower`). Not every model/firmware allows this for
-   side-loaded apps.
+If the clock screensaver still appears, enlarge the element to 16×16 px.
 
-Neither can fake a remote button press, so the TV's legally required
-**inactivity power-off** (EU: *Settings → General → Eco/Energy Saving →
-Auto Power Off*) may still apply; switch it off there if it does.
+To recreate the clip:
+
+```
+ffmpeg -f lavfi -i color=c=black:s=16x16:d=2 -c:v libx264 -pix_fmt yuv420p -an webOS/app/keepalive.mp4
+```
 
 ## Install
 
-The ready-built package is `dist/com.larssima.flyby_1.0.1_all.ipk`.
+The ready-built package is `dist/com.larssima.flyby_1.0.2_all.ipk`.
 
 1. Create a free account at https://webostv.developer.lge.com.
 2. On the TV, install **Developer Mode** from the LG Content Store, log in,
@@ -44,7 +47,7 @@ The ready-built package is `dist/com.larssima.flyby_1.0.1_all.ipk`.
    ```
 5. Install and launch:
    ```
-   ares-install --device tv webOS/dist/com.larssima.flyby_1.0.1_all.ipk
+   ares-install --device tv webOS/dist/com.larssima.flyby_1.0.2_all.ipk
    ares-launch  --device tv com.larssima.flyby
    ```
 
